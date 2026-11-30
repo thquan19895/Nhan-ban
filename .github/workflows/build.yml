@@ -20,7 +20,10 @@ jobs:
           java-version: "21"
 
       - name: Cài Android SDK và NDK
-        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "ndk;29.0.13846066"
+        run: |
+          SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | $SDKM --licenses > /dev/null || true
+          $SDKM "platforms;android-35" "ndk;29.0.13846066"
 
       - name: Build
         run: |
