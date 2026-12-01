@@ -139,7 +139,7 @@ class GridActivity : Activity() {
                     val manager = getSystemService(DISPLAY_SERVICE) as DisplayManager
                     slot.display = manager.createVirtualDisplay(
                         "NhanBan-B${slot.userId}", WIDTH, HEIGHT, DPI, holder.surface,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Khong tao duoc man hinh ao", e)
@@ -266,6 +266,9 @@ class GridActivity : Activity() {
         val supported = packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)
         report.appendLine("Hỗ trợ app trên màn hình phụ: ${if (supported) "CÓ" else "KHÔNG"}")
         val displayId = slots[0].display?.display?.displayId
+        slots[0].display?.display?.let {
+            report.appendLine("Cờ màn hình: ${it.flags}, riêng tư: ${(it.flags and android.view.Display.FLAG_PRIVATE) != 0}")
+        }
         report.appendLine("Màn hình ảo của B0: ${displayId ?: "chưa tạo được"}")
         if (displayId != null) {
             // Mở thử một màn hình của chính BlackBox, không qua bản sao
@@ -284,6 +287,7 @@ class GridActivity : Activity() {
                 report.appendLine("Gửi lệnh mở thử: được")
             } catch (e: Exception) {
                 report.appendLine("Mở thử bị chặn: $e")
+                report.appendLine(Log.getStackTraceString(e).lines().take(10).joinToString("\n"))
             }
         }
         status.postDelayed({
