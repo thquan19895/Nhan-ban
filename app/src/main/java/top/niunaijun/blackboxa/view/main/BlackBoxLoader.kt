@@ -170,6 +170,7 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "afterApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
+                                        top.niunaijun.blackboxa.app.sync.SyncManager.init(application, packageName, userId)
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
                                         Log.e(
