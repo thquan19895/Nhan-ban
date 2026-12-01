@@ -2,6 +2,8 @@ package top.niunaijun.blackboxa.app.sync
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.graphics.Color
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -9,15 +11,21 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.Window
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import top.niunaijun.blackbox.BlackBoxCore
 
 /**
@@ -30,8 +38,13 @@ object SyncManager {
     private const val FOLLOWER = 1
     private const val MAX_POINTERS = 10
 
-    /** Chỉ đồng bộ các app trong danh sách này. */
-    private val ALLOWED = setOf("com.example.dongbo")
+    private const val PREFS = "nhanban_sync"
+    private const val KEY_ENABLED = "enabled"
+    private const val BUTTON_TAG = "nhanban_sync_button"
+
+    /** Bật/tắt theo từng app, mặc định tắt. */
+    @Volatile private var enabled = false
+    private var serverStarted = false
 
     private val main = Handler(Looper.getMainLooper())
     private val sender = Executors.newSingleThreadExecutor()
@@ -60,19 +73,29 @@ object SyncManager {
     private var targetBox: ViewAnchor.Box? = null
     private var skipGesture = false
 
-    fun init(application: Application?, packageName: String?, userId: Int) {
-        if (application == null || packageName == null || packageName !in ALLOWED) return
+    fun init(application: Application?, processName: String?, userId: Int) {
+        if (application == null || processName == null) return
         if (userId != MASTER && userId != FOLLOWER) return
         if (started) return
         started = true
 
-        val socketName = "nhanban_sync_$packageName"
-        if (userId == FOLLOWER) startServer(application, socketName)
+        // Mỗi tiến trình của bản 0 nối với đúng tiến trình tương ứng của bản 1
+        val socketName = "nhanban_sync_$processName"
+        if (userId == MASTER) {
+            enabled = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ENABLED, false)
+        }
 
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 current = WeakReference(activity)
-                if (userId == MASTER) hook(application, activity, socketName)
+                if (userId == MASTER) {
+                    hook(application, activity, socketName)
+                    showButton(application, activity)
+                } else if (!serverStarted) {
+                    serverStarted = true
+                    startServer(application, socketName)
+                }
             }
             override fun onActivityDestroyed(activity: Activity) {
                 if (current.get() === activity) current = WeakReference<Activity>(null)
@@ -83,11 +106,91 @@ object SyncManager {
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
         })
-        toast(application, if (userId == MASTER) "Đồng bộ: đây là bản chính" else "Đồng bộ: bản phụ sẵn sàng")
     }
 
     private fun toast(application: Application, text: String) {
         main.post { Toast.makeText(application, text, Toast.LENGTH_SHORT).show() }
+    }
+
+    // ---------- Nút nổi trên bản chính ----------
+
+    private fun showButton(application: Application, activity: Activity) {
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        val old = decor.findViewWithTag<TextView>(BUTTON_TAG)
+        if (old != null) {
+            render(old)
+            old.bringToFront()
+            return
+        }
+        val density = activity.resources.displayMetrics.density
+        val slop = ViewConfiguration.get(activity).scaledTouchSlop
+        val button = TextView(activity)
+        button.tag = BUTTON_TAG
+        button.textSize = 13f
+        button.setTextColor(Color.WHITE)
+        val padX = (12 * density).toInt()
+        val padY = (8 * density).toInt()
+        button.setPadding(padX, padY, padX, padY)
+        button.elevation = 20 * density
+        render(button)
+
+        button.setOnClickListener {
+            enabled = !enabled
+            application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_ENABLED, enabled).apply()
+            render(button)
+            if (enabled) sender.execute { connected = null }
+        }
+
+        // Kéo để dời nút, chạm để bật/tắt
+        var startX = 0f
+        var startY = 0f
+        var baseX = 0f
+        var baseY = 0f
+        var dragging = false
+        button.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startY = event.rawY
+                    baseX = view.translationX
+                    baseY = view.translationY
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - startX
+                    val dy = event.rawY - startY
+                    if (abs(dx) > slop || abs(dy) > slop) dragging = true
+                    if (dragging) {
+                        // Giữ nút luôn nằm trong cửa sổ
+                        view.translationX = maxOf(-view.left.toFloat(),
+                            minOf(baseX + dx, (decor.width - view.right).toFloat()))
+                        view.translationY = maxOf(-view.top.toFloat(),
+                            minOf(baseY + dy, (decor.height - view.bottom).toFloat()))
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!dragging) view.performClick()
+            }
+            true
+        }
+
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        )
+        params.topMargin = (80 * density).toInt()
+        decor.addView(button, params)
+    }
+
+    private fun render(button: TextView) {
+        button.text = if (enabled) "ĐB: BẬT" else "ĐB: TẮT"
+        button.setBackgroundColor(if (enabled) 0xCC00796B.toInt() else 0xCC616161.toInt())
+    }
+
+    private fun isOnButton(decor: View, x: Float, y: Float): Boolean {
+        val button = decor.findViewWithTag<View>(BUTTON_TAG) ?: return false
+        val box = ViewAnchor.boxOf(button)
+        return x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height
     }
 
     // ---------- Bản chính ----------
@@ -98,13 +201,17 @@ object SyncManager {
         if (base is MirrorCallback) return
         // Thành phần được chạm lúc bắt đầu thao tác
         var anchor: ViewAnchor.Hit? = null
+        var mirroring = false
         window.callback = MirrorCallback(base) { event ->
             val decor = window.decorView
             if (decor.width > 0 && decor.height > 0) {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     val content = decor.findViewById<View>(android.R.id.content)
                     anchor = content?.let { ViewAnchor.find(it, event.getX(0), event.getY(0)) }
+                    // Quyết định một lần cho cả thao tác; chạm vào nút nổi thì không gửi
+                    mirroring = enabled && !isOnButton(decor, event.getX(0), event.getY(0))
                 }
+                if (!mirroring) return@MirrorCallback
                 val box = anchor?.box
                 val pointers = (0 until minOf(event.pointerCount, MAX_POINTERS)).map {
                     val px = event.getX(it)
@@ -211,6 +318,7 @@ object SyncManager {
         val thread = Thread {
             try {
                 val server = LocalServerSocket(socketName)
+                toast(application, "Đồng bộ: bản phụ sẵn sàng")
                 while (true) {
                     val client = server.accept()
                     try {
@@ -226,6 +334,7 @@ object SyncManager {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Khong mo duoc may chu dong bo", e)
+                main.post { serverStarted = false } // thử lại ở lần mở màn hình sau
             }
         }
         thread.isDaemon = true

@@ -20,10 +20,19 @@ jobs:
           java-version: "21"
 
       - name: Cài Android SDK và NDK
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "ndk;29.0.13846066"
+
+      - name: Khôi phục khóa ký
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-          yes | $SDKM --licenses > /dev/null || true
-          $SDKM "platforms;android-35" "ndk;29.0.13846066"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+            keytool -list -keystore "$RUNNER_TEMP/debug.keystore" -storepass android
+            echo "DEBUG_KEYSTORE=$RUNNER_TEMP/debug.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Chưa có secret KEYSTORE_B64, APK dùng khóa tạm"
+          fi
 
       - name: Build
         run: |
