@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -45,6 +46,9 @@ object SyncManager {
     /** Bật/tắt theo từng app, mặc định tắt. */
     @Volatile private var enabled = false
     private var serverStarted = false
+    private var gridServerStarted = false
+    private const val GRID_COPIES = 3
+    private const val ACTION_BACK = -100
 
     private val main = Handler(Looper.getMainLooper())
     private val sender = Executors.newSingleThreadExecutor()
@@ -75,7 +79,7 @@ object SyncManager {
 
     fun init(application: Application?, processName: String?, userId: Int) {
         if (application == null || processName == null) return
-        if (userId != MASTER && userId != FOLLOWER) return
+        if (userId < 0 || userId >= GRID_COPIES) return
         if (started) return
         started = true
 
@@ -89,12 +93,21 @@ object SyncManager {
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 current = WeakReference(activity)
-                if (userId == MASTER) {
+                @Suppress("DEPRECATION")
+                val displayId = activity.windowManager.defaultDisplay.displayId
+                if (displayId != Display.DEFAULT_DISPLAY) {
+                    // Đang nằm trong lưới: nhận thao tác từ màn hình lưới
+                    if (!gridServerStarted) {
+                        gridServerStarted = true
+                        val gridName = "nhanban_grid_${application.packageName}_$userId"
+                        startServer(application, gridName, null) { gridServerStarted = false }
+                    }
+                } else if (userId == MASTER) {
                     hook(application, activity, socketName)
                     showButton(application, activity)
-                } else if (!serverStarted) {
+                } else if (userId == FOLLOWER && !serverStarted) {
                     serverStarted = true
-                    startServer(application, socketName)
+                    startServer(application, socketName, "Đồng bộ: bản phụ sẵn sàng") { serverStarted = false }
                 }
             }
             override fun onActivityDestroyed(activity: Activity) {
@@ -314,16 +327,16 @@ object SyncManager {
 
     // ---------- Bản phụ ----------
 
-    private fun startServer(application: Application, socketName: String) {
+    private fun startServer(application: Application, socketName: String, ready: String?, onFail: () -> Unit) {
         val thread = Thread {
             try {
                 val server = LocalServerSocket(socketName)
-                toast(application, "Đồng bộ: bản phụ sẵn sàng")
+                if (ready != null) toast(application, ready)
                 while (true) {
                     val client = server.accept()
                     try {
                         if (client.peerCredentials.uid == BlackBoxCore.getHostUid()) {
-                            toast(application, "Đã nhận kết nối đồng bộ")
+                            if (ready != null) toast(application, "Đã nhận kết nối đồng bộ")
                             receive(application, DataInputStream(client.inputStream.buffered()))
                         }
                     } catch (e: Exception) {
@@ -334,7 +347,7 @@ object SyncManager {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Khong mo duoc may chu dong bo", e)
-                main.post { serverStarted = false } // thử lại ở lần mở màn hình sau
+                main.post { onFail() } // thử lại ở lần mở màn hình sau
             }
         }
         thread.isDaemon = true
@@ -364,6 +377,11 @@ object SyncManager {
 
     private fun replay(application: Application, touch: Touch) {
         val activity = current.get() ?: return
+        if (touch.action == ACTION_BACK) {
+            @Suppress("DEPRECATION")
+            activity.onBackPressed()
+            return
+        }
         val decor = activity.window.decorView
         if (touch.action == MotionEvent.ACTION_DOWN) {
             targetBox = null

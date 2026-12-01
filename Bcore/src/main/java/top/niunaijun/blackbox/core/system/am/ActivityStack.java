@@ -1,6 +1,9 @@
 package top.niunaijun.blackbox.core.system.am;
 
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -138,7 +141,7 @@ public class ActivityStack {
         }
 
         
-        if (taskRecord == null || taskRecord.needNewTask()) {
+        if (taskRecord == null || taskRecord.needNewTask() || intent.getIntExtra("nhanban_display", -1) > 0) {
             return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
         }
         
@@ -286,8 +289,35 @@ public class ActivityStack {
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 
-        BlackBoxCore.getContext().startActivity(shadow);
+        startOnDisplay(shadow, intent, activityInfo.packageName);
         return 0;
+    }
+
+    private int mNhanBanDisplay = -1;
+    private String mNhanBanPackage;
+
+    // NhanBan: mở app vào màn hình ảo của lưới nếu được yêu cầu
+    private void startOnDisplay(Intent shadow, Intent target, String packageName) {
+        int requested = target.getIntExtra("nhanban_display", -1);
+        if (requested > 0) {
+            mNhanBanDisplay = requested;
+            mNhanBanPackage = packageName;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && mNhanBanDisplay > 0 && packageName.equals(mNhanBanPackage)) {
+            DisplayManager manager = (DisplayManager) BlackBoxCore.getContext().getSystemService(Context.DISPLAY_SERVICE);
+            if (manager.getDisplay(mNhanBanDisplay) == null) {
+                mNhanBanDisplay = -1; // lưới đã đóng
+            } else {
+                try {
+                    BlackBoxCore.getContext().startActivity(shadow,
+                            ActivityOptions.makeBasic().setLaunchDisplayId(mNhanBanDisplay).toBundle());
+                } catch (SecurityException e) {
+                    Log.e("NhanBanGrid", "He thong chan mo tren man hinh ao", e);
+                }
+                return;
+            }
+        }
+        BlackBoxCore.getContext().startActivity(shadow);
     }
 
     private int startActivityInSourceTask(Intent intent, String resolvedType,
