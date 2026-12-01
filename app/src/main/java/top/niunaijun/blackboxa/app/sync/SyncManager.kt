@@ -11,6 +11,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.view.Window
 import android.widget.Toast
 import java.io.DataInputStream
@@ -42,14 +43,22 @@ object SyncManager {
     private var output: DataOutputStream? = null
     private var connected: Boolean? = null
 
-    private class Pointer(val id: Int, val x: Float, val y: Float)
+    /** x, y: tỉ lệ theo cửa sổ. ax, ay: tỉ lệ theo thành phần được chạm. */
+    private class Pointer(val id: Int, val x: Float, val y: Float, val ax: Float, val ay: Float)
 
     private class Touch(
         val action: Int,
         val downTime: Long,
         val eventTime: Long,
+        val anchor: ViewAnchor.Id?,
         val pointers: List<Pointer>
     )
+
+    private const val MAX_DEPTH = 64
+
+    // Chỉ dùng trên luồng chính của bản phụ, giữ nguyên trong suốt một thao tác
+    private var targetBox: ViewAnchor.Box? = null
+    private var skipGesture = false
 
     fun init(application: Application?, packageName: String?, userId: Int) {
         if (application == null || packageName == null || packageName !in ALLOWED) return
@@ -87,13 +96,28 @@ object SyncManager {
         val window = activity.window
         val base = window.callback ?: return
         if (base is MirrorCallback) return
+        // Thành phần được chạm lúc bắt đầu thao tác
+        var anchor: ViewAnchor.Hit? = null
         window.callback = MirrorCallback(base) { event ->
             val decor = window.decorView
             if (decor.width > 0 && decor.height > 0) {
-                val pointers = (0 until minOf(event.pointerCount, MAX_POINTERS)).map {
-                    Pointer(event.getPointerId(it), event.getX(it) / decor.width, event.getY(it) / decor.height)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    val content = decor.findViewById<View>(android.R.id.content)
+                    anchor = content?.let { ViewAnchor.find(it, event.getX(0), event.getY(0)) }
                 }
-                val touch = Touch(event.action, event.downTime, event.eventTime, pointers)
+                val box = anchor?.box
+                val pointers = (0 until minOf(event.pointerCount, MAX_POINTERS)).map {
+                    val px = event.getX(it)
+                    val py = event.getY(it)
+                    val x = px / decor.width
+                    val y = py / decor.height
+                    Pointer(
+                        event.getPointerId(it), x, y,
+                        if (box != null) (px - box.left) / box.width else x,
+                        if (box != null) (py - box.top) / box.height else y
+                    )
+                }
+                val touch = Touch(event.action, event.downTime, event.eventTime, anchor?.id, pointers)
                 sender.execute { send(application, socketName, touch) }
             }
         }
@@ -153,11 +177,19 @@ object SyncManager {
             out.writeInt(touch.action)
             out.writeLong(touch.downTime)
             out.writeLong(touch.eventTime)
+            val anchor = touch.anchor
+            out.writeInt(anchor?.path?.size ?: -1)
+            if (anchor != null) {
+                for (index in anchor.path) out.writeInt(index)
+                out.writeUTF(anchor.className)
+            }
             out.writeInt(touch.pointers.size)
             for (p in touch.pointers) {
                 out.writeInt(p.id)
                 out.writeFloat(p.x)
                 out.writeFloat(p.y)
+                out.writeFloat(p.ax)
+                out.writeFloat(p.ay)
             }
             out.flush()
             true
@@ -184,7 +216,7 @@ object SyncManager {
                     try {
                         if (client.peerCredentials.uid == BlackBoxCore.getHostUid()) {
                             toast(application, "Đã nhận kết nối đồng bộ")
-                            receive(DataInputStream(client.inputStream.buffered()))
+                            receive(application, DataInputStream(client.inputStream.buffered()))
                         }
                     } catch (e: Exception) {
                         Log.d(TAG, "Ngat ket noi: ${e.message}")
@@ -200,22 +232,52 @@ object SyncManager {
         thread.start()
     }
 
-    private fun receive(input: DataInputStream) {
+    private fun receive(application: Application, input: DataInputStream) {
         while (true) {
             val action = input.readInt()
             val downTime = input.readLong()
             val eventTime = input.readLong()
+            val depth = input.readInt()
+            if (depth < -1 || depth > MAX_DEPTH) return
+            val anchor = if (depth < 0) null else {
+                val path = IntArray(depth) { input.readInt() }
+                ViewAnchor.Id(path, input.readUTF())
+            }
             val count = input.readInt()
             if (count < 1 || count > MAX_POINTERS) return
-            val pointers = List(count) { Pointer(input.readInt(), input.readFloat(), input.readFloat()) }
-            val touch = Touch(action, downTime, eventTime, pointers)
-            main.post { replay(touch) }
+            val pointers = List(count) {
+                Pointer(input.readInt(), input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat())
+            }
+            val touch = Touch(action, downTime, eventTime, anchor, pointers)
+            main.post { replay(application, touch) }
         }
     }
 
-    private fun replay(touch: Touch) {
+    private fun replay(application: Application, touch: Touch) {
         val activity = current.get() ?: return
         val decor = activity.window.decorView
+        if (touch.action == MotionEvent.ACTION_DOWN) {
+            targetBox = null
+            skipGesture = false
+            val id = touch.anchor
+            val content = decor.findViewById<View>(android.R.id.content)
+            val view = if (id != null && content != null) ViewAnchor.resolve(content, id) else null
+            if (view != null) {
+                val box = ViewAnchor.boxOf(view)
+                val first = touch.pointers[0]
+                val px = box.left + first.ax * box.width
+                val py = box.top + first.ay * box.height
+                if (ViewAnchor.isVisibleAt(view, px, py)) {
+                    targetBox = box
+                } else {
+                    // Thà bỏ qua còn hơn chạm nhầm chỗ
+                    skipGesture = true
+                    toast(application, "Bản 1 đang che mất vị trí này")
+                }
+            }
+        }
+        if (skipGesture) return
+        val box = targetBox
         val properties = Array(touch.pointers.size) { i ->
             MotionEvent.PointerProperties().apply {
                 id = touch.pointers[i].id
@@ -224,8 +286,10 @@ object SyncManager {
         }
         val coords = Array(touch.pointers.size) { i ->
             MotionEvent.PointerCoords().apply {
-                x = touch.pointers[i].x * decor.width
-                y = touch.pointers[i].y * decor.height
+                val p = touch.pointers[i]
+                // Không tìm được thành phần tương ứng thì quy đổi theo cửa sổ
+                x = if (box != null) box.left + p.ax * box.width else p.x * decor.width
+                y = if (box != null) box.top + p.ay * box.height else p.y * decor.height
                 pressure = 1f
                 size = 1f
             }
