@@ -68,5 +68,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".view.grid.GridTestActivity"
+            android:exported="false"
+            android:allowEmbedded="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity="top.niunaijun.blackbox.gridtest"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 </manifest>

@@ -21,6 +21,9 @@ import android.os.Message;
 import android.os.RemoteException;
 import android.util.Log;
 
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
@@ -306,18 +309,29 @@ public class ActivityStack {
         if (Build.VERSION.SDK_INT >= 26 && mNhanBanDisplay > 0 && packageName.equals(mNhanBanPackage)) {
             DisplayManager manager = (DisplayManager) BlackBoxCore.getContext().getSystemService(Context.DISPLAY_SERVICE);
             if (manager.getDisplay(mNhanBanDisplay) == null) {
+                nhanBanLog("khong thay man hinh " + mNhanBanDisplay);
                 mNhanBanDisplay = -1; // lưới đã đóng
             } else {
                 try {
                     BlackBoxCore.getContext().startActivity(shadow,
                             ActivityOptions.makeBasic().setLaunchDisplayId(mNhanBanDisplay).toBundle());
-                } catch (SecurityException e) {
-                    Log.e("NhanBanGrid", "He thong chan mo tren man hinh ao", e);
+                    nhanBanLog("da gui lenh mo toi man hinh " + mNhanBanDisplay);
+                } catch (RuntimeException e) {
+                    nhanBanLog("bi chan: " + e);
                 }
                 return;
             }
         }
         BlackBoxCore.getContext().startActivity(shadow);
+    }
+
+    private void nhanBanLog(String line) {
+        File file = new File(BlackBoxCore.getContext().getFilesDir(), "nhanban_grid.log");
+        try (FileWriter writer = new FileWriter(file, true)) {
+            writer.write(line + "\n");
+        } catch (IOException e) {
+            Log.e("NhanBanGrid", line, e);
+        }
     }
 
     private int startActivityInSourceTask(Intent intent, String resolvedType,

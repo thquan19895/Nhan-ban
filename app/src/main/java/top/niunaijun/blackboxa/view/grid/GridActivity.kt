@@ -1,13 +1,17 @@
 package top.niunaijun.blackboxa.view.grid
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.MotionEvent
@@ -19,6 +23,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.DataOutputStream
+import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import top.niunaijun.blackbox.BlackBoxCore
@@ -35,6 +40,7 @@ class GridActivity : Activity() {
         const val DPI = 320
         const val EXTRA_DISPLAY = "nhanban_display"
         const val ACTION_BACK = -100
+        const val LOG_FILE = "nhanban_grid.log"
     }
 
     private class Pointer(val id: Int, val x: Float, val y: Float)
@@ -74,6 +80,7 @@ class GridActivity : Activity() {
             it.text = if (syncOn) "Đồng bộ: BẬT" else "Đồng bộ: TẮT"
         }, barParams())
         bar.addView(button("Quay lại") { sendBack() }, barParams())
+        bar.addView(button("Kiểm tra") { diagnose() }, barParams())
         root.addView(bar)
 
         status = TextView(this)
@@ -187,6 +194,7 @@ class GridActivity : Activity() {
     private fun open(packageName: String) {
         worker.execute {
             try {
+                File(filesDir, LOG_FILE).delete()
                 val core = BlackBoxCore.get()
                 packageInGrid?.let { old -> slots.forEach { core.stopPackage(old, it.userId) } }
                 packageInGrid = packageName
@@ -243,6 +251,55 @@ class GridActivity : Activity() {
             show("Chưa kết nối được " + waiting.joinToString { "B${it.userId}" } +
                 ". App hoặc hệ thống có thể chặn màn hình ảo")
         }
+    }
+
+    // ---------- Chẩn đoán ----------
+
+    private fun diagnose() {
+        val report = StringBuilder()
+        report.appendLine("Máy: ${Build.MANUFACTURER} ${Build.MODEL}")
+        report.appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        if (Build.VERSION.SDK_INT < 26) {
+            showReport(report.appendLine("Android quá cũ cho chế độ lưới").toString())
+            return
+        }
+        val supported = packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)
+        report.appendLine("Hỗ trợ app trên màn hình phụ: ${if (supported) "CÓ" else "KHÔNG"}")
+        val displayId = slots[0].display?.display?.displayId
+        report.appendLine("Màn hình ảo của B0: ${displayId ?: "chưa tạo được"}")
+        if (displayId != null) {
+            // Mở thử một màn hình của chính BlackBox, không qua bản sao
+            val intent = Intent(this, GridTestActivity::class.java)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            try {
+                val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                val allowed = manager.isActivityStartAllowedOnDisplay(this, displayId, intent)
+                report.appendLine("Hệ thống cho phép mở: ${if (allowed) "CÓ" else "KHÔNG"}")
+            } catch (e: Exception) {
+                report.appendLine("Không hỏi được quyền: $e")
+            }
+            GridTestActivity.shownOn = -1
+            try {
+                startActivity(intent, ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())
+                report.appendLine("Gửi lệnh mở thử: được")
+            } catch (e: Exception) {
+                report.appendLine("Mở thử bị chặn: $e")
+            }
+        }
+        status.postDelayed({
+            val shown = GridTestActivity.shownOn
+            report.appendLine("Màn hình thử hiện ở: ${if (shown < 0) "không hiện" else "màn hình số $shown"}")
+            val log = File(filesDir, LOG_FILE)
+            report.appendLine("--- Nhật ký mở bản sao ---")
+            report.appendLine(if (log.exists()) log.readText().takeLast(1500) else "(trống)")
+            showReport(report.toString())
+        }, 3000)
+    }
+
+    private fun showReport(text: String) {
+        if (closed || isFinishing) return
+        AlertDialog.Builder(this).setTitle("Kết quả kiểm tra").setMessage(text)
+            .setPositiveButton("Đóng", null).show()
     }
 
     // ---------- Gửi thao tác ----------
