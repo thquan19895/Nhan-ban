@@ -20,7 +20,11 @@ jobs:
           java-version: "21"
 
       - name: Cài Android SDK và NDK
-        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "ndk;29.0.13846066"
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          yes | "$SDKMANAGER" "platforms;android-35" "ndk;29.0.13846066" > /dev/null
+          test -f "$ANDROID_HOME/ndk/29.0.13846066/source.properties"
 
       - name: Khôi phục khóa ký
         env:
