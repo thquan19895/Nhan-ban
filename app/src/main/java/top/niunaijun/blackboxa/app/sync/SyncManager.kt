@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +21,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import java.io.DataInputStream
@@ -42,6 +44,8 @@ object SyncManager {
     private const val PREFS = "nhanban_sync"
     private const val KEY_ENABLED = "enabled"
     private const val BUTTON_TAG = "nhanban_sync_button"
+    private const val BAR_TAG = "nhanban_switch_bar"
+    private const val SHOWN_COPIES = 2
 
     /** Bật/tắt theo từng app, mặc định tắt. */
     @Volatile private var enabled = false
@@ -102,12 +106,15 @@ object SyncManager {
                         val gridName = "nhanban_grid_${application.packageName}_$userId"
                         startServer(application, gridName, null) { gridServerStarted = false }
                     }
-                } else if (userId == MASTER) {
-                    hook(application, activity, socketName)
-                    showButton(application, activity)
-                } else if (userId == FOLLOWER && !serverStarted) {
-                    serverStarted = true
-                    startServer(application, socketName, "Đồng bộ: bản phụ sẵn sàng") { serverStarted = false }
+                } else {
+                    showSwitcher(application, activity, userId)
+                    if (userId == MASTER) {
+                        hook(application, activity, socketName)
+                        showButton(application, activity)
+                    } else if (userId == FOLLOWER && !serverStarted) {
+                        serverStarted = true
+                        startServer(application, socketName, "Đồng bộ: bản phụ sẵn sàng") { serverStarted = false }
+                    }
                 }
             }
             override fun onActivityDestroyed(activity: Activity) {
@@ -200,10 +207,117 @@ object SyncManager {
         button.setBackgroundColor(if (enabled) 0xCC00796B.toInt() else 0xCC616161.toInt())
     }
 
+    /** Chạm vào nút ĐB hoặc thanh chuyển bản thì không gửi sang bản phụ. */
     private fun isOnButton(decor: View, x: Float, y: Float): Boolean {
-        val button = decor.findViewWithTag<View>(BUTTON_TAG) ?: return false
-        val box = ViewAnchor.boxOf(button)
-        return x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height
+        for (tag in arrayOf(BUTTON_TAG, BAR_TAG)) {
+            val view = decor.findViewWithTag<View>(tag) ?: continue
+            if (view.visibility != View.VISIBLE) continue
+            val box = ViewAnchor.boxOf(view)
+            if (x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height) return true
+        }
+        return false
+    }
+
+    // ---------- Thanh chuyển bản ----------
+
+    /** Thanh nút 1, 2 nổi trên mọi bản. Kéo để dời, chạm số để chuyển sang bản đó. */
+    private class SwitchBar(context: Context) : LinearLayout(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var baseX = 0f
+        private var baseY = 0f
+        private var dragging = false
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    baseX = translationX
+                    baseY = translationY
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> if (!dragging &&
+                    (abs(event.rawX - downX) > slop || abs(event.rawY - downY) > slop)) {
+                    dragging = true
+                }
+            }
+            return dragging
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (dragging) {
+                    val holder = parent as? View
+                    if (holder != null) {
+                        // Giữ thanh luôn nằm trong cửa sổ
+                        translationX = maxOf(-left.toFloat(),
+                            minOf(baseX + event.rawX - downX, (holder.width - right).toFloat()))
+                        translationY = maxOf(-top.toFloat(),
+                            minOf(baseY + event.rawY - downY, (holder.height - bottom).toFloat()))
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+            }
+            return true
+        }
+    }
+
+    private fun showSwitcher(application: Application, activity: Activity, userId: Int) {
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        // Đang chia đôi màn hình thì thấy cả hai bản rồi, không cần thanh này
+        val splitScreen = Build.VERSION.SDK_INT >= 24 && activity.isInMultiWindowMode
+        val visibility = if (splitScreen) View.GONE else View.VISIBLE
+        val old = decor.findViewWithTag<View>(BAR_TAG)
+        if (old != null) {
+            old.visibility = visibility
+            old.bringToFront()
+            return
+        }
+        val density = activity.resources.displayMetrics.density
+        val bar = SwitchBar(activity)
+        bar.tag = BAR_TAG
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.elevation = 20 * density
+        for (i in 0 until SHOWN_COPIES) {
+            val item = TextView(activity)
+            item.text = "${i + 1}"
+            item.textSize = 16f
+            item.gravity = Gravity.CENTER
+            item.setTextColor(Color.WHITE)
+            val padX = (16 * density).toInt()
+            val padY = (8 * density).toInt()
+            item.setPadding(padX, padY, padX, padY)
+            item.setBackgroundColor(if (i == userId) 0xCC1565C0.toInt() else 0xCC616161.toInt())
+            item.setOnClickListener { switchTo(application, userId, i) }
+            val itemParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            itemParams.setMargins(0, 0, (2 * density).toInt(), 0)
+            bar.addView(item, itemParams)
+        }
+        bar.visibility = visibility
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        )
+        params.topMargin = (130 * density).toInt()
+        decor.addView(bar, params)
+    }
+
+    private fun switchTo(application: Application, userId: Int, target: Int) {
+        if (target == userId) return
+        val packageName = application.packageName
+        Thread {
+            try {
+                // Bản đã chạy thì đưa lên trước, chưa chạy thì mở mới
+                BlackBoxCore.get().launchApk(packageName, target)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Khong chuyen duoc sang ban ${target + 1}", e)
+                toast(application, "Không chuyển được sang bản ${target + 1}")
+            }
+        }.start()
     }
 
     // ---------- Bản chính ----------
